@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "atom-sdk"
+version = "0.1.0"
+description = "Atom Agent and Atom Core SDKs for source providers, search agents, and HTTP action orchestration."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Atom SDK contributors" }]
+dependencies = [
+  "fastapi>=0.111",
+  "httpx>=0.27",
+  "pydantic>=2.7",
+  "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.2",
+  "pytest-asyncio>=0.23",
+]
+
+[project.urls]
+Homepage = "https://github.com/atom-agent/atom-sdk"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/atom_agent", "src/atom_core"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
