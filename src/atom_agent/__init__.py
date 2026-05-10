@@ -3,7 +3,6 @@ from atom_agent.app import create_app
 from atom_agent.models import (
     SearchRequest,
     Source,
-    SourceContent,
     SourceMetadata,
     SourceType,
     ToolRequest,
@@ -16,7 +15,6 @@ __all__ = [
     "AtomAgent",
     "SearchRequest",
     "Source",
-    "SourceContent",
     "SourceMetadata",
     "SourceType",
     "Tool",

@@ -2,18 +2,18 @@
 
 Atom SDK contains two Python SDKs:
 
-- `atom_agent`: provider-side SDK for creating FastAPI apps that expose source types, sources, hierarchy, source content, optional search, and callable tools.
+- `atom_agent`: provider-side SDK for creating FastAPI apps that expose source types, sources, optional search, and callable tools.
 - `atom_core`: core-side SDK for calling those provider apps over HTTP and triggering the relevant tools.
 
 ## Atom Agent
 
-Use `atom_agent` when you are building a provider that teaches Atom Core about a new source type, tools, content access, hierarchy, or search.
+Use `atom_agent` when you are building a provider that teaches Atom Core about a new source type, tools, hierarchy, or search.
 
 ```python
-from atom_agent import AtomAgent, SearchRequest, Source, SourceContent, SourceMetadata
+from atom_agent import AtomAgent, SearchRequest, Source, SourceMetadata
 
 
-class DriveMetadata(SourceMetadata):
+class DriveSourceMetadata(SourceMetadata):
     type: str = "drive"
     owner: str
     mime_type: str = "text/plain"
@@ -21,9 +21,12 @@ class DriveMetadata(SourceMetadata):
     score: float | None = None
 
 
-agent = AtomAgent(name="drive-provider").for_source_type(
-    metadata_model=DriveMetadata,
-)
+agent = AtomAgent(name="drive-provider")
+
+
+@agent.source_type(description="Drive sources")
+class DriveMetadata(DriveSourceMetadata):
+    pass
 
 @agent.source_provider
 async def sources_for_user(user_id: str, parent_id: str | None = None) -> list[Source]:
@@ -36,10 +39,6 @@ async def sources_for_user(user_id: str, parent_id: str | None = None) -> list[S
             )
         ]
     return [Source(id="folder-1", name="Team Folder", metadata=DriveMetadata(owner=user_id))]
-
-@agent.content_provider
-async def content_for_source(user_id: str, source_id: str) -> SourceContent:
-    return SourceContent(source_id=source_id, content="Document text")
 
 @agent.search_sources
 async def search_drive(request: SearchRequest) -> list[Source]:
@@ -56,7 +55,11 @@ async def search_drive(request: SearchRequest) -> list[Source]:
         )
     ]
 
-@agent.tool()
+drive_type = agent.source_type(id="drive", name="Drive")
+document_tools = agent.tool_group("document-tools", description="Document tools", source_types=drive_type)
+
+
+@agent.tool(groups=document_tools)
 async def summarize(source_id: str, user_id: str) -> dict:
     return {"summary": f"Short summary for {user_id}"}
 
@@ -76,8 +79,7 @@ The generated FastAPI app exposes:
 - `GET /health`
 - `GET /source-types`
 - `GET /sources?user_id=user_123`
-- `GET /sources/{source_id}/children?user_id=user_123`
-- `GET /sources/{source_id}/content?user_id=user_123`
+- `GET /sources/{source_id}?user_id=user_123`
 - `GET /tools`
 - `GET /manifest`
 - `POST /search`
@@ -97,16 +99,8 @@ core = AtomCore([
 
 manifest = await core.manifest("drive")
 sources = await core.sources("drive", user_id="user_123")
-children = await core.sub_sources(
-    "drive",
-    user_id="user_123",
-    source_id="folder-1",
-)
-content = await core.source_content(
-    "drive",
-    user_id="user_123",
-    source_id="doc-1",
-)
+source = await core.source("drive", user_id="user_123", source_id="folder-1")
+children = await core.sources("drive", user_id="user_123", parent_id="folder-1")
 results = await core.search(
     "drive",
     user_id="user_123",

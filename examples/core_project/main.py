@@ -18,17 +18,17 @@ async def main() -> None:
 
     manifest = await core.manifest("drive")
     print("Agent:", manifest["name"])
-    print("Agent:", manifest["tools"])
+    print("tools:", manifest["tools"])
     print("Source types:", [source_type["id"] for source_type in manifest["source_types"]])
 
     sources = await core.sources("drive", user_id="user_123")
     print("Root sources:", [source["name"] for source in sources])
 
-    children = await core.sub_sources("drive", user_id="user_123", source_id=sources[0]["id"])
-    print("Child sources:", [source["name"] for source in children])
+    source = await core.source("drive", user_id="user_123", source_id=sources[0]["id"])
+    print("Source:", source["name"])
 
-    content = await core.source_content("drive", user_id="user_123", source_id=children[0]["id"])
-    print("Content:", content["content"])
+    children = await core.sources("drive", user_id="user_123", parent_id=sources[0]["id"])
+    print("Child sources:", [source["name"] for source in children])
 
     results = await core.search("drive", user_id="user_123", query="search quality", source_type="drive")
     print("Search results:", [result["name"] for result in results])

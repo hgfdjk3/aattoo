@@ -88,31 +88,18 @@ class AtomCore:
         params = drop_none({"user_id": user_id, "parent_id": parent_id})
         return await self.transport.get(self.agent(agent).provider_url, "/sources", params=params)
 
-    async def sub_sources(
+    async def source(
         self,
         agent: str,
         *,
         source_id: str,
         user_id: str | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
         params = drop_none({"user_id": user_id})
         return await self.transport.get(
             self.agent(agent).provider_url,
-            f"/sources/{source_id}/children",
+            f"/sources/{source_id}",
             params=params,
-        )
-
-    async def source_content(
-        self,
-        agent: str,
-        *,
-        user_id: str,
-        source_id: str,
-    ) -> dict[str, Any]:
-        return await self.transport.get(
-            self.agent(agent).provider_url,
-            f"/sources/{source_id}/content",
-            params={"user_id": user_id},
         )
 
     async def search(

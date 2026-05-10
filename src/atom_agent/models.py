@@ -33,29 +33,14 @@ class SourceType(BaseModel):
     name: str
     description: str | None = None
     capabilities: list[str] = Field(default_factory=list)
-    content_schema: dict[str, Any] | None = None
     metadata_schema: dict[str, Any] | None = None
 
 
-class SourceContent(BaseModel):
-    source_id: str
-    content_type: str = "text/plain"
-    content: Any
-    metadata: dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("metadata", mode="before")
-    @classmethod
-    def dump_metadata_model(cls, value: Any) -> Any:
-        if isinstance(value, BaseModel):
-            return value.model_dump()
-        return value
-
-    @field_validator("content", mode="before")
-    @classmethod
-    def dump_content_model(cls, value: Any) -> Any:
-        if isinstance(value, BaseModel):
-            return value.model_dump()
-        return value
+class ToolGroup(BaseModel):
+    name: str
+    description: str | None = None
+    source_types: list[str] = Field(default_factory=list)
+    tools: list[str] = Field(default_factory=list)
 
 
 class SearchRequest(BaseModel):
@@ -72,6 +57,7 @@ class ToolSpec(BaseModel):
     description: str | None = None
     input_schema: dict[str, Any]
     output_schema: dict[str, Any] | None = None
+    groups: list[str] = Field(default_factory=list)
 
 
 class ToolRequest(BaseModel):
@@ -98,5 +84,6 @@ class Manifest(BaseModel):
 
     name: str
     tools: list[ToolSpec]
+    tool_groups: list[ToolGroup]
     source_types: list[SourceType]
     sources: list[Source]

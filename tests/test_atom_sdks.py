@@ -3,12 +3,10 @@ from __future__ import annotations
 import httpx
 import pytest
 from pydantic import BaseModel
-
 from atom_agent import (
     AtomAgent,
     SearchRequest,
     Source,
-    SourceContent,
     SourceMetadata,
     ToolRequest,
 )
@@ -84,19 +82,27 @@ def test_atom_agent_infers_source_type_from_metadata_model() -> None:
     assert agent.manifest().source_types[0].capabilities == []
 
 
+def test_agent_can_register_source_type_with_decorator_syntax() -> None:
+    agent = AtomAgent(name="docs")
+
+    @agent.source_type(description="Workspace docs")
+    class DocsMetadata(SourceMetadata):
+        type: str = "docs"
+        owner: str
+
+    assert DocsMetadata.model_fields["type"].default == "docs"
+    assert agent.manifest().source_types[0].id == "docs"
+
+
 @pytest.mark.asyncio
-async def test_agent_sdk_exposes_source_types_hierarchy_and_content() -> None:
-    class DriveMetadata(SourceMetadata):
+async def test_agent_sdk_exposes_source_types_and_hierarchy() -> None:
+    class DriveMetadata(SourceMetadata, BaseModel):
         type: str = "drive"
         owner: str
-        mime_type: str = "text/plain"
-
-    class DriveContent(BaseModel):
-        text: str
-        word_count: int
+        parent_id: str | None = None
 
     agent = AtomAgent(name="docs-provider")
-    agent.source_type(DriveMetadata, description="Workspace files", content_model=DriveContent)
+    agent.source_type(DriveMetadata, id="drive", name="Drive", description="Workspace files")
 
     @agent.source_provider
     async def sources_for_user(user_id: str, parent_id: str | None = None) -> list[Source]:
@@ -110,31 +116,40 @@ async def test_agent_sdk_exposes_source_types_hierarchy_and_content() -> None:
             ]
         return [Source(id="folder-1", name=f"{user_id} Folder", metadata=DriveMetadata(owner=user_id))]
 
-    @agent.content_provider
-    async def content_for_source(user_id: str, source_id: str) -> SourceContent:
-        return SourceContent(
-            source_id=source_id,
-            content=DriveContent(text=f"{user_id}:{source_id}:content", word_count=1),
-        )
-
     assert (await agent.available_sources("u1"))[0].id == "folder-1"
     child = (await agent.available_sources("u1", "folder-1"))[0]
     assert child.id == "doc-1"
     assert child.metadata.owner == "u1"
-    assert child.model_dump()["metadata"]["parent_id"] == "folder-1"
-    assert (await agent.source_content("u1", "doc-1")).content["text"] == "u1:doc-1:content"
-    assert agent.manifest().source_types[0].content_schema is not None
-    assert agent.manifest().source_types[0].capabilities == ["content", "hierarchy", "sources"]
+    assert child.metadata.parent_id == "folder-1"
+    assert agent.manifest().source_types[0].capabilities == ["hierarchy", "sources"]
+
+
+def test_agent_registers_tool_groups_and_attaches_tools() -> None:
+    agent = AtomAgent(name="group-demo")
+    drive_type = agent.source_type(id="drive", name="Drive")
+    document_tools = agent.tool_group("document-tools", description="Tools for working with documents", source_types=drive_type)
+
+    @agent.tool(groups=document_tools)
+    def summarize(source_id: str) -> dict[str, str]:
+        return {"source_id": source_id}
+
+    manifest = agent.manifest()
+    assert manifest.tool_groups[0].name == "document-tools"
+    assert manifest.tool_groups[0].source_types == ["drive"]
+    assert manifest.tool_groups[0].tools == ["summarize"]
+    assert manifest.tools[0].groups == ["document-tools"]
 
 
 @pytest.mark.asyncio
 async def test_core_sdk_calls_agent_provider_over_http() -> None:
-    class DriveMetadata(SourceMetadata):
+    class DriveMetadata(SourceMetadata, BaseModel):
         type: str = "drive"
         snippet: str | None = None
         score: float | None = None
+        parent_id: str | None = None
 
-    agent = AtomAgent(name="provider").for_source_type(metadata_model=DriveMetadata)
+    agent = AtomAgent(name="provider").for_source_type(DriveMetadata, id="drive", name="Drive")
+    document_tools = agent.tool_group("document-tools", description="Document tools", source_types=agent.manifest().source_types[0])
 
     @agent.source_provider
     async def sources_for_user(user_id: str, parent_id: str | None = None) -> list[Source]:
@@ -142,25 +157,17 @@ async def test_core_sdk_calls_agent_provider_over_http() -> None:
             return [Source(id="doc-1", name="Roadmap", metadata=DriveMetadata(parent_id="folder-1"))]
         return [Source(id="folder-1", name="Team Folder", metadata=DriveMetadata())]
 
-    @agent.content_provider
-    def content_for_source(user_id: str, source_id: str) -> SourceContent:
-        return SourceContent(source_id=source_id, content="Q2 roadmap content")
-
     @agent.search_sources
     async def search_drive(request: SearchRequest) -> list[Source]:
         return [
             Source(
                 id="doc-1",
                 name="Roadmap",
-                metadata=DriveMetadata(
-                    parent_id="folder-1",
-                    snippet=f"Matched {request.query}",
-                    score=0.95,
-                ),
+                metadata=DriveMetadata(parent_id="folder-1", snippet=f"Matched {request.query}"),
             )
         ]
 
-    @agent.tool()
+    @agent.tool(groups=document_tools)
     def extract_title(source_id: str, user_id: str) -> dict[str, str]:
         return {"title": "Roadmap", "source_id": source_id, "user_id": user_id}
 
@@ -172,8 +179,8 @@ async def test_core_sdk_calls_agent_provider_over_http() -> None:
         core.connect_agent("drive", "http://provider")
         manifest = await core.manifest("drive")
         sources = await core.sources("drive", user_id="u1")
-        children = await core.sub_sources("drive", user_id="u1", source_id="folder-1")
-        content = await core.source_content("drive", user_id="u1", source_id="doc-1")
+        source = await core.source("drive", user_id="u1", source_id="folder-1")
+        children = await core.sources("drive", user_id="u1", parent_id="folder-1")
         results = await core.search("drive", user_id="u1", query="roadmap")
         tool = await core.trigger_tool(
             "drive",
@@ -186,10 +193,13 @@ async def test_core_sdk_calls_agent_provider_over_http() -> None:
     assert core.agent("drive").provider_url == "http://provider"
     assert core.agent("drive").manifest == manifest
     assert manifest["source_types"][0]["id"] == "drive"
-    assert manifest["source_types"][0]["capabilities"] == ["content", "hierarchy", "search", "sources"]
+    assert manifest["source_types"][0]["capabilities"] == ["hierarchy", "search", "sources"]
+    assert manifest["tool_groups"][0]["name"] == "document-tools"
+    assert manifest["tool_groups"][0]["tools"] == ["extract_title"]
+    assert manifest["tools"][0]["groups"] == ["document-tools"]
+    assert source["id"] == "folder-1"
     assert sources[0]["id"] == "folder-1"
     assert children[0]["id"] == "doc-1"
-    assert content["content"] == "Q2 roadmap content"
     assert results[0]["id"] == "doc-1"
     assert results[0]["metadata"]["snippet"] == "Matched roadmap"
     assert tool["result"] == {"title": "Roadmap", "source_id": "doc-1", "user_id": "u1"}

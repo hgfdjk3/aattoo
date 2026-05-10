@@ -10,17 +10,16 @@ from atom_agent.models import (
     Manifest,
     SearchRequest,
     Source,
-    SourceContent,
     SourceMetadata,
     SourceType,
     ToolRequest,
     ToolResult,
+    ToolGroup,
     ToolSpec,
 )
 from atom_agent.tool import Tool
 
 SourceProvider = Callable[[str, str | None], list[Source] | Awaitable[list[Source]]]
-ContentProvider = Callable[[str, str], SourceContent | Awaitable[SourceContent]]
 SearchProvider = Callable[[SearchRequest], list[Source] | Awaitable[list[Source]]]
 
 
@@ -34,8 +33,8 @@ class AtomAgent:
         self._tools: dict[str, Tool] = {}
         self._sources: dict[str, Source] = {}
         self._source_types: dict[str, SourceType] = {}
+        self._tool_groups: dict[str, ToolGroup] = {}
         self._source_provider: SourceProvider | None = None
-        self._content_provider: ContentProvider | None = None
         self._search_provider: SearchProvider | None = None
 
     @property
@@ -50,16 +49,24 @@ class AtomAgent:
     def source_types(self) -> list[SourceType]:
         return list(self._source_types.values())
 
+    @property
+    def tool_groups(self) -> list[ToolGroup]:
+        return list(self._tool_groups.values())
+
     def tool(
         self,
         func: Callable[..., Any] | Callable[..., Awaitable[Any]] | None = None,
         *,
         name: str | None = None,
         description: str | None = None,
+        groups: ToolGroup | str | list[ToolGroup | str] | None = None,
     ) -> Callable[..., Any] | Tool:
+        group_names = _group_names(groups)
+
         def decorator(inner: Callable[..., Any] | Callable[..., Awaitable[Any]]) -> Tool:
-            registered = Tool(inner, name=name, description=description)
+            registered = Tool(inner, name=name, description=description, groups=group_names)
             self.add_tool(registered)
+            self._attach_tool_groups(registered.name, group_names)
             return registered
 
         if func is None:
@@ -84,6 +91,12 @@ class AtomAgent:
         self._source_types[source_type.id] = source_type
         return source_type
 
+    def add_tool_group(self, group: ToolGroup) -> ToolGroup:
+        if group.name in self._tool_groups:
+            raise ValueError(f"Tool group '{group.name}' is already registered.")
+        self._tool_groups[group.name] = group
+        return group
+
     def source_type(
         self,
         metadata_model: type[SourceMetadata] | None = None,
@@ -91,23 +104,35 @@ class AtomAgent:
         id: str | None = None,
         name: str | None = None,
         description: str | None = None,
-        content_model: type[BaseModel] | None = None,
-        content_schema: dict[str, Any] | None = None,
         metadata_schema: dict[str, Any] | None = None,
-    ) -> SourceType:
-        if metadata_model is not None and not issubclass(metadata_model, SourceMetadata):
+    ) -> SourceType | Callable[[type[SourceMetadata]], type[SourceMetadata]]:
+        if (
+            metadata_model is None
+            and id is None
+            and name is None
+            and metadata_schema is None
+        ):
+            def decorator(model_cls: type[SourceMetadata]) -> type[SourceMetadata]:
+                self._register_source_type(
+                    model_cls,
+                    id=id,
+                    name=name,
+                    description=description,
+                    metadata_schema=metadata_schema,
+                )
+                return model_cls
+
+            return decorator
+        if metadata_model is None:
+            metadata_model = SourceMetadata
+        if not issubclass(metadata_model, SourceMetadata):
             raise TypeError("metadata_model must inherit from SourceMetadata.")
-        source_type_id = id or _metadata_type(metadata_model)
-        if source_type_id is None:
-            raise ValueError("source_type requires an id or a metadata_model with a default 'type'.")
-        return self.add_source_type(
-            SourceType(
-                id=source_type_id,
-                name=name or source_type_id.replace("_", " ").replace("-", " ").title(),
-                description=description,
-                content_schema=content_schema or _model_schema(content_model),
-                metadata_schema=metadata_schema or _model_schema(metadata_model or SourceMetadata),
-            )
+        return self._register_source_type(
+            metadata_model,
+            id=id,
+            name=name,
+            description=description,
+            metadata_schema=metadata_schema,
         )
 
     def for_source_type(
@@ -117,27 +142,36 @@ class AtomAgent:
         id: str | None = None,
         name: str | None = None,
         description: str | None = None,
-        content_model: type[BaseModel] | None = None,
     ) -> "AtomAgent":
         source_type_id = id or _metadata_type(metadata_model)
         if source_type_id is None:
             raise ValueError("for_source_type requires an id or a metadata_model with a default 'type'.")
         if not any(registered.id == source_type_id for registered in self.source_types):
-            self.source_type(
+            self._register_source_type(
                 metadata_model,
                 id=source_type_id,
                 name=name,
                 description=description,
-                content_model=content_model,
             )
         return self
 
+    def tool_group(
+        self,
+        name: str,
+        *,
+        description: str | None = None,
+        source_types: SourceType | str | list[SourceType | str] | None = None,
+    ) -> ToolGroup:
+        return self.add_tool_group(
+            ToolGroup(
+                name=name,
+                description=description,
+                source_types=_group_names(source_types),
+            )
+        )
+
     def source_provider(self, provider: SourceProvider) -> SourceProvider:
         self._source_provider = provider
-        return provider
-
-    def content_provider(self, provider: ContentProvider) -> ContentProvider:
-        self._content_provider = provider
         return provider
 
     def search_provider(self, provider: SearchProvider) -> SearchProvider:
@@ -159,14 +193,6 @@ class AtomAgent:
             return await sources
         return sources
 
-    async def source_content(self, user_id: str, source_id: str) -> SourceContent:
-        if self._content_provider is None:
-            raise LookupError("No source content provider is registered.")
-        content = self._content_provider(user_id, source_id)
-        if inspect.isawaitable(content):
-            return await content
-        return content
-
     async def search(self, request: SearchRequest | dict[str, Any]) -> list[Source]:
         if not isinstance(request, SearchRequest):
             request = SearchRequest.model_validate(request)
@@ -184,6 +210,7 @@ class AtomAgent:
         return Manifest(
             name=self.name,
             tools=[ToolSpec.model_validate(tool.spec()) for tool in self.tools],
+            tool_groups=self.tool_groups,
             source_types=[self._source_type_manifest(source_type) for source_type in self.source_types],
             sources=self.sources,
         )
@@ -193,11 +220,40 @@ class AtomAgent:
         if self._source_provider is not None or self.sources:
             capabilities.add("sources")
             capabilities.add("hierarchy")
-        if self._content_provider is not None:
-            capabilities.add("content")
         if self._search_provider is not None or "search" in self._tools:
             capabilities.add("search")
         return source_type.model_copy(update={"capabilities": sorted(capabilities)})
+
+    def _register_source_type(
+        self,
+        metadata_model: type[SourceMetadata] | None,
+        *,
+        id: str | None,
+        name: str | None,
+        description: str | None,
+        metadata_schema: dict[str, Any] | None = None,
+    ) -> SourceType:
+        if metadata_model is not None and not issubclass(metadata_model, SourceMetadata):
+            raise TypeError("metadata_model must inherit from SourceMetadata.")
+        source_type_id = id or _metadata_type(metadata_model)
+        if source_type_id is None:
+            raise ValueError("source_type requires an id or a metadata_model with a default 'type'.")
+        return self.add_source_type(
+            SourceType(
+                id=source_type_id,
+                name=name or source_type_id.replace("_", " ").replace("-", " ").title(),
+                description=description,
+                metadata_schema=metadata_schema or _model_schema(metadata_model or SourceMetadata),
+            )
+        )
+
+    def _attach_tool_groups(self, tool_name: str, groups: list[str]) -> None:
+        for group_name in groups:
+            group = self._tool_groups.get(group_name)
+            if group is None:
+                raise KeyError(f"Tool group '{group_name}' is not registered.")
+            if tool_name not in group.tools:
+                group.tools.append(tool_name)
 
     async def run_tool(
         self,
@@ -269,3 +325,23 @@ def _metadata_type(model: type[SourceMetadata] | None) -> str | None:
     if field is None or field.default is None:
         return None
     return str(field.default)
+
+
+def _group_names(values: ToolGroup | SourceType | str | list[ToolGroup | SourceType | str] | None) -> list[str]:
+    if values is None:
+        return []
+    if isinstance(values, str):
+        return [values]
+    if isinstance(values, ToolGroup):
+        return [values.name]
+    if isinstance(values, SourceType):
+        return [values.id]
+    names: list[str] = []
+    for value in values:
+        if isinstance(value, str):
+            names.append(value)
+        elif isinstance(value, ToolGroup):
+            names.append(value.name)
+        else:
+            names.append(value.id)
+    return list(dict.fromkeys(names))

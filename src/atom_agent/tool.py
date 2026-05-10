@@ -17,10 +17,12 @@ class Tool:
         *,
         name: str | None = None,
         description: str | None = None,
+        groups: list[str] | None = None,
     ) -> None:
         self.func = func
         self.name = name or func.__name__
         self.description = description or inspect.getdoc(func)
+        self.groups = list(dict.fromkeys(groups or []))
         self.signature = inspect.signature(func)
         self.input_model = self._build_input_model()
         self.output_model = self._build_output_model()
@@ -59,6 +61,7 @@ class Tool:
             "description": self.description,
             "input_schema": self.input_model.model_json_schema(),
             "output_schema": output_schema,
+            "groups": self.groups,
         }
 
     def _build_input_model(self) -> type[BaseModel]:

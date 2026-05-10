@@ -28,17 +28,13 @@ def create_app(agent: AtomAgent, *, title: str | None = None) -> FastAPI:
     ) -> list[dict[str, Any]]:
         return [source.model_dump() for source in await agent.available_sources(user_id, parent_id)]
 
-    @app.get("/sources/{source_id}/children")
-    async def source_children(source_id: str, user_id: str | None = None) -> list[dict[str, Any]]:
-        return [source.model_dump() for source in await agent.available_sources(user_id, source_id)]
-
-    @app.get("/sources/{source_id}/content")
-    async def source_content(source_id: str, user_id: str) -> dict[str, Any]:
-        try:
-            content = await agent.source_content(user_id, source_id)
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return content.model_dump()
+    @app.get("/sources/{source_id}")
+    async def source(source_id: str, user_id: str | None = None) -> dict[str, Any]:
+        sources = await agent.available_sources(user_id)
+        for item in sources:
+            if item.id == source_id:
+                return item.model_dump()
+        raise HTTPException(status_code=404, detail=f"Source '{source_id}' was not found.")
 
     @app.get("/tools")
     async def tools() -> list[dict[str, Any]]:
